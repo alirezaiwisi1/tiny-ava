@@ -1,0 +1,52 @@
+name: Android test build
+on:
+  push:
+    branches: [ci/android-build]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Use the runner's Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+      - name: Unit tests and debug APKs
+        working-directory: android-app
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Check the new G2P models are inside the APK
+        run: |
+          mkdir out
+          for f in android-app/app/build/outputs/apk/debug/*.apk; do cp "$f" out/; done
+          ls -l out
+          uni=$(ls out/*universal*.apk)
+          unzip -p "$uni" assets/models/g2p_encoder.onnx | sha1sum
+          unzip -p "$uni" assets/models/g2p_decoder.onnx | sha1sum
+          sha1sum android-app/app/src/main/assets/models/g2p_*.onnx
+          cmp <(unzip -p "$uni" assets/models/g2p_encoder.onnx) android-app/app/src/main/assets/models/g2p_encoder.onnx
+          cmp <(unzip -p "$uni" assets/models/g2p_decoder.onnx) android-app/app/src/main/assets/models/g2p_decoder.onnx
+          (cd out && sha256sum *.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tiny-ava-debug-apks
+          path: out/
+      - name: Publish pre-release (not latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          src=a73b423
+          gh release create "g2p-test-${src}" out/* \
+            --target "${GITHUB_SHA}" --prerelease --latest=false \
+            --title "TinyAva 2.1.2 G2P test build (${src})" \
+            --notes "Test build of feat/persian-arabic-g2p ${src} (new Persian/Arabic G2P models). Debug-signed with a CI-generated key: cannot install over the official TinyAva app, not upgradeable, not for distribution."
